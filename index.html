@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Checklist Kiểm Tra Dịch Vụ Coworking</title>
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <!-- Firebase SDK -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         body { font-family: 'Inter', sans-serif; }
@@ -596,6 +599,79 @@
     </button>
 
     <script>
+        // 🔥 FIREBASE CONFIG - THAY THẾ BẰNG CONFIG CỦA BẠN
+        const firebaseConfig = {
+            apiKey: "AIzaSyBH0P_VGGwM713Uxlac2A0kDkw_Dax0PPg",
+            authDomain: "hita-f92eb.firebaseapp.com",
+            projectId: "hita-f92eb",
+            storageBucket: "hita-f92eb.firebasestorage.app",
+            messagingSenderId: "610424152222",
+            appId: "1:610424152222:web:322772c93c73fb058b9b8f",
+            measurementId: "G-F7EZ7CTKDW"
+        };
+
+        // Initialize Firebase
+        let db = null;
+        let useFirebase = false;
+        
+        try {
+            if (firebaseConfig.apiKey !== "YOUR_API_KEY") {
+                firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore();
+                useFirebase = true;
+                console.log('✅ Firebase connected!');
+            } else {
+                console.log('⚠️ Firebase chưa được cấu hình, sử dụng localStorage');
+            }
+        } catch (error) {
+            console.error('❌ Firebase error:', error);
+        }
+
+        // Firebase helper functions
+        async function saveToFirebase(collection, docId, data) {
+            if (!useFirebase) return false;
+            try {
+                await db.collection(collection).doc(docId).set(data);
+                return true;
+            } catch (error) {
+                console.error('Firebase save error:', error);
+                return false;
+            }
+        }
+
+        async function loadFromFirebase(collection, docId) {
+            if (!useFirebase) return null;
+            try {
+                const doc = await db.collection(collection).doc(docId).get();
+                return doc.exists ? doc.data() : null;
+            } catch (error) {
+                console.error('Firebase load error:', error);
+                return null;
+            }
+        }
+
+        async function loadAllFromFirebase(collection) {
+            if (!useFirebase) return [];
+            try {
+                const snapshot = await db.collection(collection).orderBy('createdAt', 'desc').get();
+                return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            } catch (error) {
+                console.error('Firebase loadAll error:', error);
+                return [];
+            }
+        }
+
+        async function deleteFromFirebase(collection, docId) {
+            if (!useFirebase) return false;
+            try {
+                await db.collection(collection).doc(docId).delete();
+                return true;
+            } catch (error) {
+                console.error('Firebase delete error:', error);
+                return false;
+            }
+        }
+
         // Admin password
         const ADMIN_PASSWORD = 'hitaland';
         
@@ -668,6 +744,40 @@
 
         let appData = JSON.parse(localStorage.getItem('coworkingChecklistV2')) || JSON.parse(JSON.stringify(defaultData));
         let historyData = JSON.parse(localStorage.getItem('coworkingHistory')) || [];
+        let isDataLoaded = false;
+
+        // Load data from Firebase on startup
+        async function loadDataFromCloud() {
+            if (!useFirebase) return;
+            
+            try {
+                // Load appData
+                const cloudAppData = await loadFromFirebase('settings', 'appData');
+                if (cloudAppData) {
+                    appData = cloudAppData;
+                    localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
+                }
+                
+                // Load historyData
+                const cloudHistory = await loadAllFromFirebase('history');
+                if (cloudHistory.length > 0) {
+                    historyData = cloudHistory;
+                    localStorage.setItem('coworkingHistory', JSON.stringify(historyData));
+                }
+                
+                isDataLoaded = true;
+                console.log('✅ Data loaded from Firebase');
+                
+                // Re-render UI
+                initBranchData();
+                renderBranchSelector();
+                renderChecklist();
+                updateProgress();
+                updateLogo();
+            } catch (error) {
+                console.error('Error loading from Firebase:', error);
+            }
+        }
         let currentView = 'check';
         let rankingPeriod = 'day';
         let deleteMode = false;
@@ -685,7 +795,7 @@
         }
 
         // Initialize
-        document.addEventListener('DOMContentLoaded', () => {
+        document.addEventListener('DOMContentLoaded', async () => {
             initBranchData();
             document.getElementById('checkDate').valueAsDate = new Date();
             
@@ -698,6 +808,9 @@
             renderChecklist();
             updateProgress();
             updateLogo();
+            
+            // Load from Firebase (will re-render when done)
+            await loadDataFromCloud();
             
             // Image file preview
             document.getElementById('imageFileInput').addEventListener('change', function(e) {
@@ -864,7 +977,7 @@
             document.getElementById('maxScoreText').textContent = `/${maxScore}`;
         }
 
-        function saveChecklist() {
+        async function saveChecklist() {
             const checkerName = document.getElementById('checkerName').value.trim();
             const checkDate = document.getElementById('checkDate').value;
             
@@ -908,6 +1021,13 @@
             
             localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
             localStorage.setItem('coworkingHistory', JSON.stringify(historyData));
+            
+            // Save to Firebase
+            if (useFirebase) {
+                await saveToFirebase('settings', 'appData', appData);
+                await saveToFirebase('history', record.id.toString(), record);
+                console.log('✅ Saved to Firebase');
+            }
             
             const confirm = document.getElementById('saveConfirm');
             confirm.classList.remove('hidden');
@@ -1016,13 +1136,20 @@
             document.getElementById('selectedCount').textContent = selectedHistoryIds.size;
         }
 
-        function deleteSelectedHistory() {
+        async function deleteSelectedHistory() {
             if (selectedHistoryIds.size === 0) {
                 alert('Vui lòng chọn ít nhất 1 mục để xóa!');
                 return;
             }
             
             if (confirm(`Bạn có chắc muốn xóa ${selectedHistoryIds.size} mục đã chọn?`)) {
+                // Delete from Firebase
+                if (useFirebase) {
+                    for (const id of selectedHistoryIds) {
+                        await deleteFromFirebase('history', id.toString());
+                    }
+                }
+                
                 historyData = historyData.filter(h => !selectedHistoryIds.has(h.id));
                 localStorage.setItem('coworkingHistory', JSON.stringify(historyData));
                 
@@ -1474,19 +1601,32 @@
             }
         }
 
-        function saveSettings() {
+        async function saveSettings() {
             localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
+            
+            // Save to Firebase
+            if (useFirebase) {
+                await saveToFirebase('settings', 'appData', appData);
+                console.log('✅ Settings saved to Firebase');
+            }
+            
             renderBranchSelector();
             renderChecklist();
             updateProgress();
             closeSettingsModal();
         }
 
-        function resetToDefault() {
+        async function resetToDefault() {
             if (confirm('Reset tất cả về mặc định? Dữ liệu hiện tại sẽ bị xóa!')) {
                 appData = JSON.parse(JSON.stringify(defaultData));
                 initBranchData();
                 localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
+                
+                // Sync to Firebase
+                if (useFirebase) {
+                    await saveToFirebase('settings', 'appData', appData);
+                }
+                
                 renderBranchSelector();
                 renderChecklist();
                 updateProgress();
@@ -1506,31 +1646,34 @@
             document.getElementById('logoModal').classList.add('hidden');
         }
 
-        function saveLogo() {
+        async function saveLogo() {
             const name = document.getElementById('companyNameInput').value;
             const url = document.getElementById('logoUrlInput').value;
             const fileInput = document.getElementById('logoFileInput');
             
             if (name) appData.companyName = name;
             
+            async function saveAndClose() {
+                updateLogo();
+                localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
+                if (useFirebase) {
+                    await saveToFirebase('settings', 'appData', appData);
+                }
+                closeLogoModal();
+            }
+            
             if (fileInput.files[0]) {
                 const reader = new FileReader();
-                reader.onload = (e) => {
+                reader.onload = async (e) => {
                     appData.logoUrl = e.target.result;
-                    updateLogo();
-                    localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
-                    closeLogoModal();
+                    await saveAndClose();
                 };
                 reader.readAsDataURL(fileInput.files[0]);
             } else if (url) {
                 appData.logoUrl = url;
-                updateLogo();
-                localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
-                closeLogoModal();
+                await saveAndClose();
             } else {
-                updateLogo();
-                localStorage.setItem('coworkingChecklistV2', JSON.stringify(appData));
-                closeLogoModal();
+                await saveAndClose();
             }
         }
 
